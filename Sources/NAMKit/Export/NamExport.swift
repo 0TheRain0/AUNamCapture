@@ -156,7 +156,7 @@ public enum NamExport {
     static func layerConfigJSON(_ config: WaveNetConfig) -> JSONValue {
         let n = config.kernelSizes.count
         let film: JSONValue = .object([("active", .bool(false)), ("shift", .bool(true)), ("groups", .int(1))])
-        let activation: JSONValue = .object([("type", .string("LeakyReLU")), ("negative_slope", .double(Double(config.negativeSlope)))])
+        let activation: JSONValue = .object([("type", .string("LeakyReLU")), ("negative_slope", .double(config.negativeSlope))])
         var pairs: [(String, JSONValue)] = [
             ("input_size", .int(1)),
             ("condition_size", .int(1)),

@@ -10,7 +10,7 @@ public struct WaveNetConfig: Sendable, Equatable {
     public var dilations: [Int]
     public var headKernelSize: Int
     public var headScale: Double
-    public var negativeSlope: Float = 0.01
+    public var negativeSlope: Double = 0.01  // Double so the export writes 0.01 like Python
 
     public static let a2KernelSizes = [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6]
     public static let a2Dilations = [1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239]
@@ -132,7 +132,7 @@ public enum WaveNet {
         let outLength = length - (config.receptiveFieldWithoutHead - 1)
         var headSum: MLXArray?
         var p = 1
-        let slope = config.negativeSlope
+        let slope = Float(config.negativeSlope)
         for (k, d) in zip(config.kernelSizes, config.dilations) {
             let convW = params[p], convB = params[p + 1], mixW = params[p + 2]
             let l1W = params[p + 3], l1B = params[p + 4]
