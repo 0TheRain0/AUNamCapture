@@ -53,7 +53,9 @@ final class PluginHost: ObservableObject {
                                               componentFlags: 0, componentFlagsMask: 0)
             return AVAudioUnitComponentManager.shared().components(matching: d)
         }
-        components = (list(kAudioUnitType_Effect) + list(kAudioUnitType_MusicEffect)).sorted {
+        // Apple's built-in example/utility AUs (AUDelay, AUMatrixReverb, ...) aren't capture targets.
+        let all = list(kAudioUnitType_Effect) + list(kAudioUnitType_MusicEffect)
+        components = all.filter { $0.audioComponentDescription.componentManufacturer != kAudioUnitManufacturer_Apple }.sorted {
             ($0.manufacturerName.lowercased(), $0.name.lowercased()) < ($1.manufacturerName.lowercased(), $1.name.lowercased())
         }
     }
