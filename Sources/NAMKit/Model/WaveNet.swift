@@ -125,6 +125,7 @@ public enum WaveNet {
     /// - Returns: (batch, time - receptiveField + 1)
     public static func forward(_ config: WaveNetConfig, params: [MLXArray], x: MLXArray,
                                headScale: Float? = nil, impl: ConvImplementation = .unfold) -> MLXArray {
+        MLXPrecision.ensure()
         let c = config.channels
         let cond = x.expandedDimensions(axis: -1)  // (B, L, 1)
         let length = cond.dim(1)

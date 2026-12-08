@@ -67,6 +67,7 @@ public final class MultiResolutionSTFTLoss {
     }
 
     func magnitude(_ x: MLXArray, _ r: Resolution) -> MLXArray {
+        MLXPrecision.ensure()
         let frames = x.take(r.indices, axis: 1) * r.window  // (B, frames, win)
         let re = matmul(frames, r.cosBasis)
         let im = matmul(frames, r.sinBasis)
