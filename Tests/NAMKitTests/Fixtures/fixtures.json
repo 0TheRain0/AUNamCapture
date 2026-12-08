@@ -1,0 +1,47 @@
+{
+ "sub0": {
+  "loudness": -56.388853742383965,
+  "gain": 0.007434628652459873
+ },
+ "sub1": {
+  "loudness": -62.97459145983075,
+  "gain": 0.009047212647303522
+ },
+ "container_hash": "nam-content-v1:3264b371af212d681b21cfdc05e27c70c9d06d0cc9cfb7386a9cad261f97dbfe",
+ "mrstft": 1.2362364530563354,
+ "mse": 0.05062580481171608,
+ "esr": 1.007022738456726,
+ "synthetic": {
+  "version": "3.0.0",
+  "strong": false,
+  "latency": {
+   "manual": null,
+   "calibration": {
+    "algorithm_version": 1,
+    "delays": [
+     17
+    ],
+    "safety_factor": 1,
+    "recommended": 16,
+    "warnings": {
+     "matches_lookahead": false,
+     "disagreement_too_high": false,
+     "not_detected": false
+    }
+   }
+  },
+  "final": 16,
+  "checks": {
+   "version": 3,
+   "passed": true
+  },
+  "y_scale": 1.0316220137273746,
+  "train_len": 8207984,
+  "val_len": 431984,
+  "train_items": 1001,
+  "train_y_sum": 3496.1549053275576,
+  "val_y0": 0.0,
+  "train_x0": 1.1920928955078125e-07
+ },
+ "input_md5": "0246f73c02886985ac35f0b9366090ea"
+}
