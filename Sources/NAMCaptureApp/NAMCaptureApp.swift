@@ -282,6 +282,13 @@ struct DeviceSettings: View {
 struct CaptureStep: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var host: PluginHost
+    @State private var showDetails = false
+
+    var detailsCount: Int {
+        let d = model.details
+        return [d.name, d.modeledBy, d.gearMake, d.gearModel, d.gearType, d.toneType].compactMap { $0 }.count
+            + [d.inputLevelDBu, d.outputLevelDBu].compactMap { $0 }.count
+    }
 
     var isDone: Bool { if case .done = model.stage { return true } else { return false } }
 
@@ -309,7 +316,14 @@ struct CaptureStep: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Name").foregroundStyle(.secondary)
-                    TextField("Model name", text: $model.name).textFieldStyle(.roundedBorder)
+                    HStack {
+                        TextField("Model name", text: $model.name).textFieldStyle(.roundedBorder)
+                        Button { showDetails = true } label: {
+                            Label(detailsCount == 0 ? "Edit Info…" : "Info added", systemImage: detailsCount == 0 ? "tag" : "checkmark.circle.fill")
+                        }
+                        .help("Optional info stored in the .nam file: name, modeled by, gear, tone, levels")
+                        .sheet(isPresented: $showDetails) { DetailsSheet().environmentObject(model) }
+                    }
                 }
                 GridRow {
                     Text("Save to").foregroundStyle(.secondary)
@@ -447,5 +461,69 @@ struct StageDot: View {
             Text(label).font(.callout.weight(state == .active ? .semibold : .regular))
                 .foregroundStyle(state == .pending ? .secondary : .primary)
         }
+    }
+}
+
+/// Optional metadata written into the .nam file. Everything starts blank.
+struct DetailsSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    static let gearTypeNames = ["amp": "Amp", "pedal": "Pedal", "pedal_amp": "Pedal + amp", "amp_cab": "Amp + cab",
+                                "amp_pedal_cab": "Pedal + amp + cab", "preamp": "Preamp", "studio": "Studio"]
+    static let toneTypeNames = ["clean": "Clean", "overdrive": "Overdrive", "crunch": "Crunch",
+                                "hi_gain": "High gain", "fuzz": "Fuzz"]
+
+    func text(_ kp: WritableKeyPath<NamUserMetadata, String?>) -> Binding<String> {
+        Binding(get: { model.details[keyPath: kp] ?? "" },
+                set: { let t = $0.trimmingCharacters(in: .whitespaces); model.details[keyPath: kp] = t.isEmpty ? nil : t })
+    }
+
+    func number(_ kp: WritableKeyPath<NamUserMetadata, Double?>) -> Binding<String> {
+        Binding(get: { model.details[keyPath: kp].map { String(format: "%g", $0) } ?? "" },
+                set: { model.details[keyPath: kp] = Double($0.replacingOccurrences(of: ",", with: ".")) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Model info").font(.title3.weight(.semibold))
+                Text("Optional. Shown by NAM players and sites like ToneHunt. Leave anything blank.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .padding([.horizontal, .top], 20)
+            Form {
+                Section {
+                    TextField("Name", text: text(\.name), prompt: Text(model.name.isEmpty ? "Model name" : model.name))
+                    TextField("Modeled by", text: text(\.modeledBy), prompt: Text("Your name"))
+                }
+                Section {
+                    TextField("Gear make", text: text(\.gearMake), prompt: Text(model.host.loadedComponent?.manufacturerName ?? "e.g. Ibanez"))
+                    TextField("Gear model", text: text(\.gearModel), prompt: Text(model.host.loadedComponent?.name ?? "e.g. TS9"))
+                    Picker("Gear type", selection: text(\.gearType)) {
+                        Text("—").tag("")
+                        ForEach(NamUserMetadata.gearTypes, id: \.self) { Text(Self.gearTypeNames[$0] ?? $0).tag($0) }
+                    }
+                    Picker("Tone type", selection: text(\.toneType)) {
+                        Text("—").tag("")
+                        ForEach(NamUserMetadata.toneTypes, id: \.self) { Text(Self.toneTypeNames[$0] ?? $0).tag($0) }
+                    }
+                }
+                Section {
+                    TextField("Input level (dBu)", text: number(\.inputLevelDBu), prompt: Text("Hardware only"))
+                    TextField("Output level (dBu)", text: number(\.outputLevelDBu), prompt: Text("Hardware only"))
+                }
+            }
+            .formStyle(.grouped)
+            HStack {
+                Button("Clear All") { model.details = NamUserMetadata() }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+        }
+        .frame(width: 440)
     }
 }

@@ -45,6 +45,9 @@ final class AppModel: ObservableObject {
 
     // Step 3: capture
     @Published var name = ""
+    /// Optional .nam metadata the user adds with "Details…". Blank by default (written as
+    /// null, like the Python trainer); `name` only sets the file and folder name.
+    @Published var details = NamUserMetadata()
     @Published var saveFolder: URL = AppModel.defaultSaveFolder() {
         didSet { UserDefaults.standard.set(saveFolder, forKey: "saveFolder") }
     }
@@ -193,7 +196,7 @@ final class AppModel: ObservableObject {
         let flag = CancelFlag()
         cancelFlag = flag
         let modelName = name.trimmingCharacters(in: .whitespaces).isEmpty ? component.name : name.trimmingCharacters(in: .whitespaces)
-        let user = NamUserMetadata(name: modelName, gearMake: component.manufacturerName, gearModel: component.name)
+        let user = details
         let dir: URL
         do {
             dir = try makeCaptureFolder(for: modelName)
@@ -279,8 +282,11 @@ final class AppModel: ObservableObject {
         if case .training = stage { stage = .finishing }
     }
 
+    /// "New Capture": back to the form, with the details blank again.
     func dismissResult() {
-        if !stage.isRunning { stage = .idle }
+        guard !stage.isRunning else { return }
+        if case .done = stage { details = NamUserMetadata() }
+        stage = .idle
     }
 
     private func makeCaptureFolder(for modelName: String) throws -> URL {
