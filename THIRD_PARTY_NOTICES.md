@@ -24,3 +24,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 ## MLX Swift
 https://github.com/ml-explore/mlx-swift, MIT License, Copyright © 2024 Apple Inc.
+
+## NAM capture signal (input.wav)
+Release builds bundle NAM's standardized v3 capture signal (`input.wav`, 48 kHz), which the
+Neural Amp Modeler project distributes for training. It is not part of this repository; see
+the README's build instructions.

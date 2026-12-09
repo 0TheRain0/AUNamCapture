@@ -1,0 +1,42 @@
+# Builds, tests and packages NAM Capture when a version tag (v*) is pushed, and attaches the
+# zip to a draft GitHub Release. NAM's capture signal is not in the repository: set the
+# repository variable NAM_INPUT_WAV_URL to a direct download URL for input.wav (v3, 48 kHz).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Fetch NAM's capture signal
+        env:
+          NAM_INPUT_WAV_URL: ${{ vars.NAM_INPUT_WAV_URL }}
+        run: |
+          test -n "$NAM_INPUT_WAV_URL" || { echo "Set the NAM_INPUT_WAV_URL repository variable."; exit 1; }
+          curl -fL "$NAM_INPUT_WAV_URL" -o Support/input.wav
+
+      - name: Test
+        run: scripts/test.sh
+
+      - name: Package
+        run: DMG=1 scripts/package_release.sh
+
+      - name: Create draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --title "NAM Capture ${GITHUB_REF_NAME#v}" \
+            --notes "See CHANGELOG.md. Release builds aren't notarized: on first launch use System Settings → Privacy & Security → Open Anyway."

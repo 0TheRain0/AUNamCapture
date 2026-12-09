@@ -6,3 +6,4 @@ DerivedData/
 .DS_Store
 Support/input.wav
 *.profraw
+dist/
