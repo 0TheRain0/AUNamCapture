@@ -11,7 +11,14 @@ permissions:
   contents: write
 
 jobs:
+  needs-input-wav:
+    if: vars.NAM_INPUT_WAV_URL == ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice::Skipped. Set the NAM_INPUT_WAV_URL repository variable (Settings → Secrets and variables → Actions) to build releases here."
+
   release:
+    if: vars.NAM_INPUT_WAV_URL != ''
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +34,6 @@ jobs:
         env:
           NAM_INPUT_WAV_URL: ${{ vars.NAM_INPUT_WAV_URL }}
         run: |
-          test -n "$NAM_INPUT_WAV_URL" || { echo "Set the NAM_INPUT_WAV_URL repository variable."; exit 1; }
           curl -fL "$NAM_INPUT_WAV_URL" -o Support/input.wav
 
       - name: Test
