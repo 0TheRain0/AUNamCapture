@@ -136,6 +136,20 @@ final class AppModel: ObservableObject {
 
     func startMonitoring() {
         monitorMessage = nil
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            break
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                Task { @MainActor in
+                    if granted { self.startMonitoring() } else { self.monitorMessage = AppModel.micDeniedMessage }
+                }
+            }
+            return
+        default:
+            monitorMessage = AppModel.micDeniedMessage
+            return
+        }
         guard let input = selectedInput, let output = selectedOutput else {
             monitorMessage = "No audio input or output found. Connect your audio interface."
             return
@@ -148,6 +162,8 @@ final class AppModel: ObservableObject {
             monitorMessage = error.localizedDescription
         }
     }
+
+    static let micDeniedMessage = "NAM Capture isn't allowed to use audio input. Turn it on in System Settings → Privacy & Security → Microphone, then try again."
 
     private func restartMonitoringIfNeeded() {
         guard !suppressRestart, host.isMonitoring else { return }

@@ -130,37 +130,40 @@ final class PluginHost: ObservableObject {
                                        &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
         guard err == noErr else { throw PluginHostError.audioDevice("Couldn't open \(input.name) (error \(err)).") }
 
-        // Route the chosen device channel to every channel the engine reads, so the signal is
-        // the same whatever the engine's input layout is.
-        let inFormat = engine.inputNode.inputFormat(forBus: 0)
-        guard inFormat.channelCount > 0, inFormat.sampleRate > 0 else {
+        // Read only the chosen device channel, twice, as a stereo pair: the I/O unit's channel
+        // map does the selection. (Feeding all of an interface's channels to a mixer doesn't
+        // work: AVAudioMixerNode can't downmix e.g. 10 unlabeled channels and outputs silence.)
+        let hwFormat = engine.inputNode.inputFormat(forBus: 0)
+        guard hwFormat.channelCount > 0, hwFormat.sampleRate > 0 else {
             throw PluginHostError.audioDevice("\(input.name) has no usable input.")
         }
-        var inMap = [Int32](repeating: Int32(inputChannel), count: Int(inFormat.channelCount))
+        let sr = hwFormat.sampleRate
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
+        var inMap: [Int32] = [Int32(inputChannel), Int32(inputChannel)]
         err = AudioUnitSetProperty(io, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 1,
                                    &inMap, UInt32(inMap.count * MemoryLayout<Int32>.size))
         if err != noErr { throw PluginHostError.audioDevice("Couldn't select input \(inputChannel + 1) (error \(err)).") }
 
-        // Send the plugin's stereo output to the output device's first two channels.
-        if let outIO = engine.outputNode.audioUnit {
+        // Plugin output goes out as stereo at the device rate (the engine's implicit main-mixer
+        // connection can keep a stale 44.1 kHz format). The I/O unit maps the stereo pair to
+        // the output device's first two channels: within an aggregate, those come after the
+        // input device's own outputs.
+        if outputOffset > 0, let outIO = engine.outputNode.audioUnit {
             let outChannels = Int(engine.outputNode.outputFormat(forBus: 0).channelCount)
-            if outChannels > 2, outputOffset > 0 {
-                var outMap = [Int32](repeating: -1, count: outChannels)
-                if outputOffset < outChannels { outMap[outputOffset] = 0 }
-                if outputOffset + 1 < outChannels { outMap[outputOffset + 1] = 1 }
-                _ = AudioUnitSetProperty(outIO, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Input, 0,
-                                         &outMap, UInt32(outMap.count * MemoryLayout<Int32>.size))
-            }
+            var outMap = [Int32](repeating: -1, count: outChannels)
+            if outputOffset < outChannels { outMap[outputOffset] = 0 }
+            if outputOffset + 1 < outChannels { outMap[outputOffset + 1] = 1 }
+            _ = AudioUnitSetProperty(outIO, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Input, 0,
+                                     &outMap, UInt32(outMap.count * MemoryLayout<Int32>.size))
         }
 
-        let sr = inFormat.sampleRate
-        let stereo = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
         let channelMixer = AVAudioMixerNode()
         engine.attach(channelMixer)
         engine.attach(au)
-        engine.connect(engine.inputNode, to: channelMixer, format: inFormat)
+        engine.connect(engine.inputNode, to: channelMixer, format: stereo)
         engine.connect(channelMixer, to: au, format: stereo)
         engine.connect(au, to: engine.mainMixerNode, format: stereo)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: stereo)
         engine.mainMixerNode.outputVolume = 1
 
         channelMixer.installTap(onBus: 0, bufferSize: 1024, format: stereo) { [weak self] buf, _ in
