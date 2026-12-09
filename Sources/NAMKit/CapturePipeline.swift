@@ -21,7 +21,8 @@ public struct CapturePipeline {
     public func run(inputURL: URL, output: [Double], outputRate: Int,
                     progress: (EpochReport) -> Void = { _ in },
                     log: (String) -> Void = { print($0) },
-                    isCancelled: () -> Bool = { false }) throws -> Output {
+                    isCancelled: () -> Bool = { false },
+                    onTrainingStart: () -> Void = {}) throws -> Output {
         let fileData = try Data(contentsOf: inputURL)
         let (input, info) = try WAV.read(data: fileData)
         guard info.channels == 1 else { throw DataPrepError.notMono(info.channels) }
@@ -31,6 +32,7 @@ public struct CapturePipeline {
             output: output, outputRate: outputRate, nx: configs[0].receptiveField,
             manualLatency: manualLatency, ignoreChecks: ignoreChecks, log: log)
         let trainer = Trainer(data: data, configs: configs, options: options)
+        onTrainingStart()
         let result = try trainer.run(progress: progress, log: log, isCancelled: isCancelled)
         for (c, (e, ep)) in zip(configs, zip(result.bestValidationESR, result.bestEpoch)) {
             log(String(format: "%@: best validation ESR %.5f (epoch %d)", c.name, e, ep))

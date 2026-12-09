@@ -14,8 +14,11 @@ struct NAMCaptureApp: App {
             ContentView()
                 .environmentObject(model)
                 .environmentObject(model.host)
-                .frame(minWidth: 980, minHeight: 680)
+                .frame(minWidth: 680, idealWidth: 720, minHeight: 600, idealHeight: 640)
+                .tint(.accent)
         }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 720, height: 640)
     }
 }
 
@@ -28,11 +31,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
+extension Color {
+    static let accent = Color(red: 1.0, green: 0.48, blue: 0.18)
+}
+
+// MARK: - Layout
+
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var host: PluginHost
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                PluginStep()
+                PlayStep()
+                CaptureStep()
+            }
+            .padding(20)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { host.refreshComponents() }
+        .alert("NAM Capture", isPresented: Binding(get: { model.pluginError != nil }, set: { if !$0 { model.pluginError = nil } })) {
+            Button("OK") { model.pluginError = nil }
+        } message: {
+            Text(model.pluginError ?? "")
+        }
+    }
+}
+
+/// A rounded card with a numbered step header. Disabled steps are dimmed.
+struct StepCard<Content: View, Accessory: View>: View {
+    let number: Int
+    let title: String
+    let subtitle: String
+    var done = false
+    var enabled = true
+    @ViewBuilder var accessory: Accessory
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(done ? Color.accent : Color.primary.opacity(0.08))
+                    if done {
+                        Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                    } else {
+                        Text("\(number)").font(.system(size: 14, weight: .semibold, design: .rounded))
+                    }
+                }
+                .frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 17, weight: .semibold))
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                accessory
+            }
+            content
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
+        .opacity(enabled ? 1 : 0.45)
+        .disabled(!enabled)
+    }
+}
+
+extension StepCard where Accessory == EmptyView {
+    init(number: Int, title: String, subtitle: String, done: Bool = false, enabled: Bool = true,
+         @ViewBuilder content: () -> Content) {
+        self.init(number: number, title: title, subtitle: subtitle, done: done, enabled: enabled,
+                  accessory: { EmptyView() }, content: content)
+    }
+}
+
+struct InlineMessage: View {
+    let text: String
+    var symbol = "exclamationmark.triangle.fill"
+    var color: Color = .orange
+    var body: some View {
+        Label { Text(text).fixedSize(horizontal: false, vertical: true) } icon: {
+            Image(systemName: symbol).foregroundStyle(color)
+        }
+        .font(.callout)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.opacity(0.12)))
+    }
+}
+
+// MARK: - 1. Plugin
+
+struct PluginStep: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var host: PluginHost
     @State private var search = ""
-    @State private var selection: AVAudioUnitComponent?
+    @State private var showList = true
 
     var filtered: [AVAudioUnitComponent] {
         guard !search.isEmpty else { return host.components }
@@ -42,227 +139,313 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(filtered, id: \.self, selection: $selection) { c in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(c.name)
-                    Text(c.manufacturerName).font(.caption).foregroundStyle(.secondary)
-                }
-                .tag(c)
+        StepCard(number: 1, title: "Plugin", subtitle: "Pick the Audio Unit to capture, then dial it in.",
+                 done: host.loadedComponent != nil, enabled: !model.stage.isRunning) {
+            if host.loadedComponent != nil, !showList {
+                Button("Change…") { showList = true }
+                    .buttonStyle(.borderless)
             }
-            .searchable(text: $search, placement: .sidebar, prompt: "Search Audio Units")
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-            .onChange(of: selection) { _, new in if let new { model.load(new) } }
-            .toolbar {
-                Button { host.refreshComponents() } label: { Image(systemName: "arrow.clockwise") }
-                    .help("Rescan Audio Units")
-            }
-        } detail: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    PluginSection()
-                    CaptureSection()
-                    TrainSection()
-                    LogSection()
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .onAppear { host.refreshComponents() }
-        .alert("NAM Capture", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            Button("OK") { model.errorMessage = nil }
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
-    }
-}
-
-struct SectionBox<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder var content: Content
-    var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
-        } label: {
-            Label(title, systemImage: systemImage).font(.headline)
-        }
-    }
-}
-
-func pickFile(types: [UTType], directory: Bool = false) -> URL? {
-    let panel = NSOpenPanel()
-    panel.canChooseFiles = !directory
-    panel.canChooseDirectories = directory
-    panel.canCreateDirectories = directory
-    panel.allowedContentTypes = types
-    return panel.runModal() == .OK ? panel.url : nil
-}
-
-struct PluginSection: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject var host: PluginHost
-    var body: some View {
-        SectionBox(title: "1. Plugin", systemImage: "slider.horizontal.3") {
-            if let c = host.loadedComponent {
-                HStack {
-                    Text("\(c.manufacturerName) \(c.name)").font(.title3)
-                    Text("v\(c.versionString)").foregroundStyle(.secondary)
+        } content: {
+            if let c = host.loadedComponent, !showList {
+                HStack(spacing: 12) {
+                    Image(systemName: "dial.medium.fill").font(.title2).foregroundStyle(Color.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(c.name).font(.title3.weight(.semibold))
+                        Text(c.manufacturerName).foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Button("Open Plugin Window") { Task { await host.openPluginWindow() } }
-                }
-                Text("Reported latency: \(host.latencySamples48k) samples at 48 kHz. Turn off time-based effects (delay, reverb, chorus) and noise gates before capturing.")
-                    .font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    Picker("Audition", selection: $model.auditionSource) {
-                        ForEach(AuditionSource.allCases) { Text($0.rawValue).tag($0) }
+                    Button { Task { await host.openPluginWindow() } } label: {
+                        Label("Open Plugin Window", systemImage: "macwindow")
                     }
-                    .frame(maxWidth: 320)
-                    if model.auditionSource == .file {
-                        Button(model.diFile?.lastPathComponent ?? "Choose DI file…") {
-                            if let u = pickFile(types: [.audio]) {
-                                model.diFile = u
-                                UserDefaults.standard.set(u, forKey: "diFile")
-                            }
-                        }
-                    }
-                    Button(host.isAuditioning ? "Stop" : "Play") { model.toggleAudition() }
-                        .keyboardShortcut(.space, modifiers: [])
+                    .controlSize(.large)
                 }
             } else {
-                Text("Pick an Audio Unit effect from the list. Its window opens so you can dial in the sound you want to capture.")
-                    .foregroundStyle(.secondary)
+                VStack(spacing: 8) {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search \(host.components.count) Audio Units", text: $search)
+                            .textFieldStyle(.plain)
+                        Button { host.refreshComponents() } label: { Image(systemName: "arrow.clockwise") }
+                            .buttonStyle(.borderless).help("Rescan Audio Units")
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                    List(filtered, id: \.self) { c in
+                        Button {
+                            model.load(c)
+                            showList = false
+                        } label: {
+                            HStack {
+                                Text(c.name)
+                                Spacer()
+                                Text(c.manufacturerName).foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(host.loadedComponent == c ? Color.accent.opacity(0.18) : Color.clear)
+                    }
+                    .listStyle(.plain)
+                    .frame(height: 170)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    if host.loadedComponent != nil {
+                        HStack { Spacer(); Button("Done") { showList = false }.buttonStyle(.borderless) }
+                    }
+                }
             }
         }
     }
 }
 
-struct CaptureSection: View {
+// MARK: - 2. Play
+
+struct PlayStep: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var host: PluginHost
+    @State private var showSettings = false
+
     var body: some View {
-        SectionBox(title: "2. Render the capture signal", systemImage: "waveform") {
-            HStack {
-                Text("Input:")
-                Button(model.inputURL?.lastPathComponent ?? "Choose NAM input.wav…") {
-                    if let u = pickFile(types: [.wav]) { model.inputURL = u }
+        StepCard(number: 2, title: "Play", subtitle: "Hear your guitar through the plugin while you dial it in.",
+                 enabled: host.loadedComponent != nil && !model.stage.isRunning) {
+            Button { showSettings.toggle() } label: { Image(systemName: "gearshape").font(.title3) }
+                .buttonStyle(.borderless)
+                .help("Audio devices")
+                .popover(isPresented: $showSettings, arrowEdge: .bottom) { DeviceSettings().environmentObject(model) }
+        } content: {
+            HStack(spacing: 18) {
+                Toggle(isOn: Binding(get: { host.isMonitoring }, set: { model.monitoring = $0 })) {
+                    Label(host.isMonitoring ? "Monitoring" : "Monitor", systemImage: host.isMonitoring ? "speaker.wave.2.fill" : "speaker.slash")
+                        .font(.headline)
+                        .frame(width: 130)
                 }
-                Text("Save to:")
-                Button(model.outputFolder.lastPathComponent) {
-                    if let u = pickFile(types: [.folder], directory: true) { model.outputFolder = u }
+                .toggleStyle(.button)
+                .controlSize(.extraLarge)
+                .tint(host.isMonitoring ? .accent : .secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    LevelMeter(db: host.isMonitoring ? host.inputLevelDB : -120)
+                        .frame(height: 10)
+                    Text(deviceSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            HStack {
-                Picker("Plugin output", selection: $model.channelMode) {
-                    ForEach(OutputChannelMode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .frame(maxWidth: 300)
-                Stepper(String(format: "Warm-up %.1f s", model.preRollSeconds), value: $model.preRollSeconds, in: 0...5, step: 0.5)
-            }
-            HStack {
-                Button("Render output.wav") { Task { await model.render() } }
-                    .disabled(model.renderProgress != nil || model.isTraining)
-                Button("Use an existing output.wav…") {
-                    if let u = pickFile(types: [.wav]) { model.chooseExistingOutput(u) }
-                }
-                .disabled(model.renderProgress != nil || model.isTraining)
-                if let p = model.renderProgress { ProgressView(value: p).frame(width: 200) }
-            }
-            if let url = model.capturedOutputURL {
-                HStack {
-                    Text("Output: \(url.lastPathComponent)")
-                    if let db = model.outputPeakDB { Text(String(format: "peak %.2f dBFS", db)).foregroundStyle(db >= 0 ? .red : .secondary) }
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                }
-                .font(.callout)
-            }
+            if let msg = model.monitorMessage { InlineMessage(text: msg) }
         }
+    }
+
+    var deviceSummary: String {
+        guard let i = model.selectedInput, let o = model.selectedOutput else { return "No audio devices" }
+        let ch = min(model.inputChannel, max(0, i.inputChannels - 1)) + 1
+        return "\(i.name) · input \(ch)  →  \(o.name)"
     }
 }
 
-struct TrainSection: View {
+struct LevelMeter: View {
+    let db: Double
+    var body: some View {
+        GeometryReader { geo in
+            let frac = max(0, min(1, (db + 60) / 60))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(LinearGradient(colors: [.green, .yellow, .red], startPoint: .leading, endPoint: .trailing))
+                    .mask(alignment: .leading) { Rectangle().frame(width: geo.size.width * frac) }
+                    .animation(.linear(duration: 0.08), value: frac)
+            }
+        }
+        .accessibilityLabel("Input level")
+        .accessibilityValue(String(format: "%.0f dB", db))
+    }
+}
+
+struct DeviceSettings: View {
     @EnvironmentObject var model: AppModel
 
-    func binding(_ kp: WritableKeyPath<NamUserMetadata, String?>) -> Binding<String> {
-        Binding(get: { model.metadata[keyPath: kp] ?? "" }, set: { model.metadata[keyPath: kp] = $0.isEmpty ? nil : $0 })
+    var body: some View {
+        Form {
+            Picker("Input", selection: Binding(get: { model.selectedInput?.uid ?? "" }, set: { model.inputUID = $0 })) {
+                ForEach(model.inputDevices) { Text($0.name).tag($0.uid) }
+            }
+            Picker("Input channel", selection: $model.inputChannel) {
+                ForEach(0..<max(1, model.selectedInput?.inputChannels ?? 1), id: \.self) { Text("Input \($0 + 1)").tag($0) }
+            }
+            Picker("Output", selection: Binding(get: { model.selectedOutput?.uid ?? "" }, set: { model.outputUID = $0 })) {
+                ForEach(model.outputDevices) { Text($0.name).tag($0.uid) }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 360)
+        .padding(4)
     }
+}
+
+// MARK: - 3. Capture
+
+struct CaptureStep: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var host: PluginHost
+
+    var isDone: Bool { if case .done = model.stage { return true } else { return false } }
 
     var body: some View {
-        SectionBox(title: "3. Train A2 model", systemImage: "cpu") {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+        StepCard(number: 3, title: "Capture", subtitle: "Record the plugin with NAM's test signal and train an A2 model.",
+                 done: isDone, enabled: host.loadedComponent != nil) {
+            VStack(alignment: .leading, spacing: 14) {
+                if !model.stage.isRunning && !isDone {
+                    form
+                }
+                switch model.stage {
+                case .idle:
+                    EmptyView()
+                case .failed(let msg):
+                    InlineMessage(text: msg)
+                default:
+                    ProgressCard()
+                }
+            }
+        }
+    }
+
+    var form: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
-                    TextField("Name", text: binding(\.name))
-                    TextField("Modeled by", text: binding(\.modeledBy))
+                    Text("Name").foregroundStyle(.secondary)
+                    TextField("Model name", text: $model.name).textFieldStyle(.roundedBorder)
                 }
                 GridRow {
-                    TextField("Gear make", text: binding(\.gearMake))
-                    TextField("Gear model", text: binding(\.gearModel))
-                }
-                GridRow {
-                    Picker("Gear type", selection: binding(\.gearType)) {
-                        Text("—").tag("")
-                        ForEach(NamUserMetadata.gearTypes, id: \.self) { Text($0).tag($0) }
+                    Text("Save to").foregroundStyle(.secondary)
+                    HStack {
+                        Image(systemName: "folder.fill").foregroundStyle(Color.accent)
+                        Text(model.saveFolder.path(percentEncoded: false).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Choose…") { chooseFolder() }
                     }
-                    Picker("Tone type", selection: binding(\.toneType)) {
-                        Text("—").tag("")
-                        ForEach(NamUserMetadata.toneTypes, id: \.self) { Text($0).tag($0) }
-                    }
                 }
             }
-            .frame(maxWidth: 640)
-            HStack(spacing: 16) {
-                Stepper("Epochs: \(model.epochs)", value: $model.epochs, in: 1...1000, step: 10)
-                Toggle("Manual latency", isOn: $model.useManualLatency)
-                if model.useManualLatency {
-                    TextField("samples", value: $model.manualLatency, format: .number).frame(width: 70)
-                }
-                Toggle("Ignore data checks", isOn: $model.ignoreChecks)
+            Button { model.capture() } label: {
+                Label("Capture", systemImage: "record.circle").font(.title3.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
-            HStack {
-                Button("Render + Train") { model.runCaptureAndTrain() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.isTraining || model.renderProgress != nil)
-                Button("Train") { model.train() }
-                    .disabled(model.isTraining || model.capturedOutputURL == nil)
-                if model.isTraining { Button("Stop and export best") { model.stopTraining() } }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.extraLarge)
+            .keyboardShortcut(.return, modifiers: .command)
+            Text("Takes about an hour: rendering is quick, then 100 epochs of training on the GPU. Monitoring stops while it runs.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = model.saveFolder
+        panel.prompt = "Save Here"
+        if panel.runModal() == .OK, let url = panel.url { model.saveFolder = url }
+    }
+}
+
+struct ProgressCard: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 18) {
+                StageDot(label: "Rendering", state: state(0))
+                StageDot(label: "Checking", state: state(1))
+                StageDot(label: "Training", state: state(2))
+                StageDot(label: "Done", state: state(3))
             }
-            if let last = model.epochReports.last {
-                ProgressView(value: Double(last.epoch), total: Double(last.totalEpochs)) {
-                    Text("Epoch \(last.epoch) of \(last.totalEpochs)")
+            switch model.stage {
+            case .rendering(let p):
+                ProgressView(value: p) { Text("Playing the test signal through the plugin…") }
+            case .checking:
+                ProgressView { Text("Lining up and checking the recording…") }
+            case .training(let epoch, let total, let left):
+                ProgressView(value: Double(epoch), total: Double(total)) {
+                    Text(epoch == 0 ? "Starting training…" : "Training: epoch \(epoch) of \(total)")
                 } currentValueLabel: {
-                    let remaining = Double(last.totalEpochs - last.epoch) * last.epochSeconds
-                    Text(String(format: "loss %.5f · ESR 3ch %.4f · 8ch %.4f · best 8ch %.4f · ~%.0f min left",
-                                last.trainLoss, last.validationESR.first ?? .nan, last.validationESR.last ?? .nan,
-                                last.bestValidationESR.last ?? .nan, remaining / 60))
+                    if let left { Text(Self.timeLeft(left)) }
                 }
-            } else if model.isTraining {
-                ProgressView("Preparing data and compiling…")
+            case .finishing:
+                ProgressView { Text("Saving the best model so far…") }
+            case .done(let url, let esr, let cancelled):
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(Color.accent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(url.lastPathComponent).font(.headline)
+                        Text(Self.quality(esr) + (cancelled ? " (stopped early)" : ""))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            default:
+                EmptyView()
             }
-            Text(model.status).font(.callout)
-            if let url = model.resultURL {
-                HStack {
-                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                    Text(url.lastPathComponent)
+            HStack {
+                Spacer()
+                if case .done(let url, _, _) = model.stage {
+                    Button("New Capture") { model.dismissResult() }
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        .buttonStyle(.borderedProminent)
+                } else if model.stage == .finishing {
+                    EmptyView()
+                } else {
+                    Button(role: .cancel) { model.cancel() } label: {
+                        Text(isTraining ? "Stop and Save Best" : "Cancel")
+                    }
                 }
             }
         }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+    }
+
+    var isTraining: Bool { if case .training = model.stage { return true } else { return false } }
+
+    var index: Int {
+        switch model.stage {
+        case .rendering: return 0
+        case .checking: return 1
+        case .training, .finishing: return 2
+        case .done: return 3
+        default: return -1
+        }
+    }
+
+    func state(_ i: Int) -> StageDot.State {
+        if case .done = model.stage { return .done }
+        return i < index ? .done : i == index ? .active : .pending
+    }
+
+    static func timeLeft(_ s: Double) -> String {
+        let m = Int((s / 60).rounded(.up))
+        if m <= 1 { return "about a minute left" }
+        if m < 60 { return "about \(m) min left" }
+        return String(format: "about %d h %02d min left", m / 60, m % 60)
+    }
+
+    static func quality(_ esr: Double) -> String {
+        let s = String(format: "Accuracy (ESR) %.4f", esr)
+        if esr < 0.01 { return s + " · great" }
+        if esr < 0.035 { return s + " · good" }
+        if esr < 0.1 { return s + " · might sound OK" }
+        return s + " · probably not usable; check the plugin settings"
     }
 }
 
-struct LogSection: View {
-    @EnvironmentObject var model: AppModel
+struct StageDot: View {
+    enum State { case pending, active, done }
+    let label: String
+    let state: State
     var body: some View {
-        DisclosureGroup("Log") {
-            ScrollView {
-                Text(model.log.joined(separator: "\n"))
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(height: 180)
+        HStack(spacing: 6) {
+            Image(systemName: state == .done ? "checkmark.circle.fill" : state == .active ? "circle.dotted.circle.fill" : "circle")
+                .foregroundStyle(state == .pending ? Color.secondary : Color.accent)
+                .symbolEffect(.pulse, isActive: state == .active)
+            Text(label).font(.callout.weight(state == .active ? .semibold : .regular))
+                .foregroundStyle(state == .pending ? .secondary : .primary)
         }
     }
 }

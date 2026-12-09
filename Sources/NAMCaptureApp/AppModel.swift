@@ -10,222 +10,328 @@ final class CancelFlag: @unchecked Sendable {
     func set() { lock.lock(); value = true; lock.unlock() }
 }
 
+/// Where a capture is: one card in step 3 shows it.
+enum CaptureStage: Equatable {
+    case idle
+    case rendering(Double)
+    case checking
+    case training(epoch: Int, total: Int, secondsLeft: Double?)
+    case finishing
+    case done(nam: URL, esr: Double, cancelled: Bool)
+    case failed(String)
+
+    var isRunning: Bool {
+        switch self {
+        case .rendering, .checking, .training, .finishing: return true
+        default: return false
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     let host = PluginHost()
 
-    // Capture settings
-    @Published var inputURL: URL? = AppModel.defaultInputURL()
-    @Published var outputFolder: URL = AppModel.defaultOutputFolder()
-    @Published var channelMode: OutputChannelMode = .mid
-    @Published var preRollSeconds = 1.0
-    @Published var auditionSource: AuditionSource = .file
-    @Published var diFile: URL? = UserDefaults.standard.url(forKey: "diFile")
+    static let epochs = 100
+    static let preRollSeconds = 1.0
 
-    // Metadata / training settings
-    @Published var metadata = NamUserMetadata(name: "", modeledBy: UserDefaults.standard.string(forKey: "modeledBy") ?? "")
-    @Published var epochs = 100
-    @Published var ignoreChecks = false
-    @Published var useManualLatency = false
-    @Published var manualLatency = 0
+    // Step 2: monitoring
+    @Published private(set) var inputDevices: [AudioDevice] = []
+    @Published private(set) var outputDevices: [AudioDevice] = []
+    @Published var inputUID: String? { didSet { saveDevices(); restartMonitoringIfNeeded() } }
+    @Published var inputChannel = 0 { didSet { saveDevices(); restartMonitoringIfNeeded() } }
+    @Published var outputUID: String? { didSet { saveDevices(); restartMonitoringIfNeeded() } }
+    @Published var monitorMessage: String?
 
-    // State
-    @Published var status = "Choose a plugin."
-    @Published var renderProgress: Double?
-    @Published var outputPeakDB: Double?
-    @Published var capturedOutputURL: URL?
-    @Published var isTraining = false
-    @Published var epochReports: [EpochReport] = []
-    @Published var trainProgressNote = ""
-    @Published var resultURL: URL?
-    @Published var log: [String] = []
-    @Published var errorMessage: String?
+    // Step 3: capture
+    @Published var name = ""
+    @Published var saveFolder: URL = AppModel.defaultSaveFolder() {
+        didSet { UserDefaults.standard.set(saveFolder, forKey: "saveFolder") }
+    }
+    @Published private(set) var stage: CaptureStage = .idle
 
-    private var capturedOutput: [Float]?
+    @Published var pluginError: String?
+
     private var cancelFlag = CancelFlag()
+    private var deviceObserver: AnyObject?
+    private var suppressRestart = false
 
-    static func defaultInputURL() -> URL? {
-        if let saved = UserDefaults.standard.url(forKey: "inputURL"), FileManager.default.fileExists(atPath: saved.path) {
-            return saved
+    init() {
+        let d = UserDefaults.standard
+        suppressRestart = true
+        inputUID = d.string(forKey: "inputUID")
+        inputChannel = d.integer(forKey: "inputChannel")
+        outputUID = d.string(forKey: "outputUID")
+        suppressRestart = false
+        refreshDevices()
+        deviceObserver = AudioDevices.observeChanges { [weak self] in
+            Task { @MainActor in self?.refreshDevices() }
         }
-        return Bundle.main.url(forResource: "input", withExtension: "wav")
+        host.onMonitoringInterrupted = { [weak self] msg in
+            Task { @MainActor in self?.monitorMessage = msg }
+        }
     }
 
-    static func defaultOutputFolder() -> URL {
-        if let saved = UserDefaults.standard.url(forKey: "outputFolder") { return saved }
+    static func defaultSaveFolder() -> URL {
+        if let saved = UserDefaults.standard.url(forKey: "saveFolder") { return saved }
         return FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("NAM Captures", isDirectory: true)
     }
 
-    func appendLog(_ s: String) {
-        log.append(s)
-        if log.count > 2000 { log.removeFirst(log.count - 2000) }
-    }
+    static var bundledInput: URL? { Bundle.main.url(forResource: "input", withExtension: "wav") }
 
-    // MARK: Plugin
+    // MARK: Step 1: plugin
 
     func load(_ component: AVAudioUnitComponent) {
+        guard !stage.isRunning else { return }
         Task {
             do {
-                status = "Loading \(component.name)…"
                 try await host.load(component)
-                if (metadata.name ?? "").isEmpty { metadata.name = component.name }
-                if (metadata.gearMake ?? "").isEmpty { metadata.gearMake = component.manufacturerName }
-                if (metadata.gearModel ?? "").isEmpty { metadata.gearModel = component.name }
-                status = "Loaded \(component.name). Open its window and dial in your sound."
-                capturedOutput = nil
-                capturedOutputURL = nil
+                if name.isEmpty || name == previousAutoName { name = component.name }
+                previousAutoName = component.name
+                if case .done = stage { stage = .idle }
+                if case .failed = stage { stage = .idle }
                 await host.openPluginWindow()
             } catch {
-                errorMessage = "Couldn't load \(component.name): \(error.localizedDescription)"
+                pluginError = "Couldn't load \(component.name): \(error.localizedDescription)"
             }
         }
     }
+    private var previousAutoName = ""
 
-    func toggleAudition() {
+    // MARK: Step 2: devices and monitoring
+
+    func refreshDevices() {
+        let all = AudioDevices.all()
+        inputDevices = all.filter { $0.inputChannels > 0 }
+        outputDevices = all.filter { $0.outputChannels > 0 }
+        // A device that went away: monitoring falls back to the system default.
+        if host.isMonitoring, let current = activeDevices(), !all.contains(where: { $0.uid == current.input.uid })
+            || !all.contains(where: { $0.uid == current.output.uid }) {
+            host.stopMonitoring()
+            monitorMessage = "Your audio device was disconnected, so monitoring stopped."
+        }
+    }
+
+    /// The selected devices, or the system defaults when nothing (or a missing device) is selected.
+    var selectedInput: AudioDevice? {
+        inputDevices.first { $0.uid == inputUID }
+            ?? AudioDevices.defaultDevice(input: true).flatMap { id in inputDevices.first { $0.id == id } }
+            ?? inputDevices.first
+    }
+
+    var selectedOutput: AudioDevice? {
+        outputDevices.first { $0.uid == outputUID }
+            ?? AudioDevices.defaultDevice(input: false).flatMap { id in outputDevices.first { $0.id == id } }
+            ?? outputDevices.first
+    }
+
+    private var monitoredDevices: (input: AudioDevice, output: AudioDevice)?
+    private func activeDevices() -> (input: AudioDevice, output: AudioDevice)? { monitoredDevices }
+
+    var monitoring: Bool {
+        get { host.isMonitoring }
+        set { newValue ? startMonitoring() : host.stopMonitoring() }
+    }
+
+    func startMonitoring() {
+        monitorMessage = nil
+        guard let input = selectedInput, let output = selectedOutput else {
+            monitorMessage = "No audio input or output found. Connect your audio interface."
+            return
+        }
+        let channel = min(inputChannel, max(0, input.inputChannels - 1))
         do {
-            if host.isAuditioning { host.stopAudition() }
-            else { try host.startAudition(source: auditionSource, diFile: diFile) }
+            try host.startMonitoring(input: input, inputChannel: channel, output: output)
+            monitoredDevices = (input, output)
         } catch {
-            errorMessage = error.localizedDescription
+            monitorMessage = error.localizedDescription
         }
     }
 
-    // MARK: Capture
-
-    func runCaptureAndTrain() {
-        Task { @MainActor in
-            if await render() { train() }
-        }
+    private func restartMonitoringIfNeeded() {
+        guard !suppressRestart, host.isMonitoring else { return }
+        startMonitoring()
     }
 
-    @discardableResult
-    func render() async -> Bool {
-        guard host.audioUnit != nil else { errorMessage = "Load a plugin first."; return false }
-        guard let inputURL else { errorMessage = "Choose NAM's input.wav first."; return false }
-        UserDefaults.standard.set(inputURL, forKey: "inputURL")
-        status = "Rendering input.wav through \(host.loadedComponent?.name ?? "plugin")…"
-        renderProgress = 0
+    private func saveDevices() {
+        let d = UserDefaults.standard
+        d.set(inputUID, forKey: "inputUID")
+        d.set(inputChannel, forKey: "inputChannel")
+        d.set(outputUID, forKey: "outputUID")
+    }
+
+    // MARK: Step 3: capture
+
+    func capture() {
+        guard !stage.isRunning else { return }
+        guard let component = host.loadedComponent, host.audioUnit != nil else {
+            stage = .failed("Load a plugin first.")
+            return
+        }
+        guard let inputURL = AppModel.bundledInput else {
+            stage = .failed("NAM's input.wav is missing from the app.")
+            return
+        }
+        host.stopMonitoring()
+        let flag = CancelFlag()
+        cancelFlag = flag
+        let modelName = name.trimmingCharacters(in: .whitespaces).isEmpty ? component.name : name.trimmingCharacters(in: .whitespaces)
+        let user = NamUserMetadata(name: modelName, gearMake: component.manufacturerName, gearModel: component.name)
+        let dir: URL
+        do {
+            dir = try makeCaptureFolder(for: modelName)
+        } catch {
+            stage = .failed("Couldn't create a folder in \(saveFolder.path): \(error.localizedDescription)")
+            return
+        }
+        let logger = FileLog(url: dir.appendingPathComponent("capture-log.txt"))
+        logger.write("Capturing \(component.manufacturerName) \(component.name) v\(component.versionString)")
         let host = self.host
-        let preRoll = Int(preRollSeconds * 48_000)
-        let mode = channelMode
-        do {
-            let (input, info) = try WAV.read(url: inputURL)
-            guard info.sampleRate == 48_000 else { throw DataPrepError.sampleRateMismatch(info.sampleRate, 48_000) }
-            let floats = input.map(Float.init)
-            let output = try await Task.detached(priority: .userInitiated) {
-                try host.renderOffline(input: floats, sampleRate: 48_000, preRoll: preRoll, channelMode: mode) { p in
-                    Task { @MainActor in self.renderProgress = p }
+        stage = .rendering(0)
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                // Render
+                let (input, info) = try WAV.read(url: inputURL)
+                guard info.sampleRate == 48_000 else { throw DataPrepError.sampleRateMismatch(info.sampleRate, 48_000) }
+                let output = try host.renderOffline(
+                    input: input.map(Float.init), sampleRate: 48_000, preRoll: Int(AppModel.preRollSeconds * 48_000),
+                    progress: { p in Task { @MainActor in if case .rendering = self.stage { self.stage = .rendering(p) } } },
+                    isCancelled: { flag.isSet })
+                let peak = output.reduce(Float(0)) { max($0, abs($1)) }
+                let peakDB = 20 * log10(Double(max(peak, 1e-12)))
+                try WAV.write(url: dir.appendingPathComponent("output.wav"), samples: output, sampleRate: 48_000)
+                if let state = host.pluginState() {
+                    let data = try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
+                    try data.write(to: dir.appendingPathComponent("\(component.name).aupreset"))
                 }
-            }.value
-            renderProgress = nil
-            let peak = output.reduce(Float(0)) { max($0, abs($1)) }
-            outputPeakDB = 20 * log10(Double(max(peak, 1e-12)))
-            capturedOutput = output
-            let dir = try captureDirectory()
-            let url = dir.appendingPathComponent("output.wav")
-            try WAV.write(url: url, samples: output, sampleRate: 48_000)
-            if let state = host.pluginState() {
-                let data = try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
-                try data.write(to: dir.appendingPathComponent("plugin-state.aupreset"))
+                logger.write(String(format: "Rendered output.wav, peak %.2f dBFS", peakDB))
+                if peak >= 1 {
+                    throw FriendlyError(String(format: "The plugin's output is too loud (it peaks at %+.1f dBFS). Turn its output level down a few dB and capture again.", peakDB))
+                }
+                if flag.isSet { throw PluginHostError.cancelled }
+
+                // Check + train
+                await MainActor.run { self.stage = .checking }
+                var pipeline = CapturePipeline()
+                pipeline.options.epochs = AppModel.epochs
+                pipeline.user = user
+                let started = Date()
+                let result = try pipeline.run(
+                    inputURL: inputURL, output: output.map(Double.init), outputRate: 48_000,
+                    progress: { r in
+                        let left = Date().timeIntervalSince(started) / Double(r.epoch) * Double(r.totalEpochs - r.epoch)
+                        Task { @MainActor in
+                            switch self.stage {
+                            case .checking, .training:
+                                self.stage = .training(epoch: r.epoch, total: r.totalEpochs, secondsLeft: left)
+                            default: break  // finishing after Cancel
+                            }
+                        }
+                        logger.write(String(format: "epoch %d/%d loss %.6f val ESR %@", r.epoch, r.totalEpochs, r.trainLoss,
+                                            r.validationESR.map { String(format: "%.5f", $0) }.joined(separator: " / ")))
+                    },
+                    log: { logger.write($0) },
+                    isCancelled: { flag.isSet },
+                    onTrainingStart: {
+                        Task { @MainActor in
+                            if case .checking = self.stage { self.stage = .training(epoch: 0, total: AppModel.epochs, secondsLeft: nil) }
+                        }
+                    })
+                if result.result.epochsCompleted == 0 { throw PluginHostError.cancelled }
+                let url = dir.appendingPathComponent("\(AppModel.sanitized(modelName)).nam")
+                try NamExport.write(result.nam, to: url)
+                let esr = result.result.bestValidationESR.last ?? .nan
+                logger.write("Wrote \(url.path)")
+                await MainActor.run {
+                    self.stage = .done(nam: url, esr: esr, cancelled: result.result.epochsCompleted < AppModel.epochs)
+                }
+            } catch {
+                logger.write("Stopped: \(error.localizedDescription)")
+                let message = AppModel.friendlyMessage(for: error)
+                await MainActor.run {
+                    self.stage = flag.isSet && message == nil ? .idle : .failed(message ?? "Cancelled.")
+                }
             }
-            capturedOutputURL = url
-            appendLog("Rendered \(output.count) samples to \(url.path), peak \(String(format: "%.2f", outputPeakDB!)) dBFS")
-            if peak >= 1 {
-                errorMessage = String(format: "The plugin's output peaks at %+.2f dBFS. NAM can't train on output at or above 0 dBFS; turn the plugin's output down and render again.", outputPeakDB!)
-                status = "Output clipped. Lower the plugin output and render again."
-                return false
-            }
-            status = "Rendered output.wav."
-            return true
-        } catch {
-            renderProgress = nil
-            errorMessage = error.localizedDescription
-            status = "Render failed."
-            return false
         }
     }
 
-    func chooseExistingOutput(_ url: URL) {
-        do {
-            let (y, info) = try WAV.read(url: url)
-            guard info.channels == 1 else { throw DataPrepError.notMono(info.channels) }
-            capturedOutput = y.map(Float.init)
-            capturedOutputURL = url
-            currentCaptureDir = nil
-            status = "Using \(url.lastPathComponent) as the output recording."
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    /// Stops a capture. During training the best model so far is exported.
+    func cancel() {
+        cancelFlag.set()
+        if case .training = stage { stage = .finishing }
     }
 
-    private var currentCaptureDir: URL?
+    func dismissResult() {
+        if !stage.isRunning { stage = .idle }
+    }
 
-    private func captureDirectory() throws -> URL {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let base = sanitized(metadata.name ?? "") .isEmpty ? "Capture" : sanitized(metadata.name ?? "")
-        let dir = outputFolder.appendingPathComponent("\(base) \(f.string(from: Date()))", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        UserDefaults.standard.set(outputFolder, forKey: "outputFolder")
-        currentCaptureDir = dir
+    private func makeCaptureFolder(for modelName: String) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: saveFolder, withIntermediateDirectories: true)
+        let base = AppModel.sanitized(modelName)
+        var dir = saveFolder.appendingPathComponent(base, isDirectory: true)
+        var n = 2
+        while fm.fileExists(atPath: dir.path) {
+            dir = saveFolder.appendingPathComponent("\(base) \(n)", isDirectory: true)
+            n += 1
+        }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
-    private func sanitized(_ s: String) -> String {
-        s.components(separatedBy: CharacterSet(charactersIn: "/:\\?%*|\"<>")).joined(separator: "-")
+    nonisolated static func sanitized(_ s: String) -> String {
+        let cleaned = s.components(separatedBy: CharacterSet(charactersIn: "/:\\?%*|\"<>")).joined(separator: "-")
             .trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? "Capture" : cleaned
     }
 
-    // MARK: Training
-
-    func train() {
-        guard let inputURL else { errorMessage = "Choose NAM's input.wav first."; return }
-        guard let output = capturedOutput else { errorMessage = "Render (or choose) an output recording first."; return }
-        UserDefaults.standard.set(metadata.modeledBy, forKey: "modeledBy")
-        var pipeline = CapturePipeline()
-        pipeline.options.epochs = epochs
-        pipeline.ignoreChecks = ignoreChecks
-        pipeline.manualLatency = useManualLatency ? manualLatency : nil
-        pipeline.user = metadata
-        let flag = CancelFlag()
-        cancelFlag = flag
-        isTraining = true
-        epochReports = []
-        resultURL = nil
-        status = "Training…"
-        let outputDouble = output.map(Double.init)
-        let dir: URL
-        do { dir = try currentCaptureDir ?? captureDirectory() } catch { errorMessage = error.localizedDescription; return }
-        let baseName = sanitized(metadata.name ?? "").isEmpty ? "model" : sanitized(metadata.name ?? "")
-        Task.detached(priority: .userInitiated) {
-            do {
-                let result = try pipeline.run(
-                    inputURL: inputURL, output: outputDouble, outputRate: 48_000,
-                    progress: { r in Task { @MainActor in self.epochReports.append(r) } },
-                    log: { s in Task { @MainActor in self.appendLog(s) } },
-                    isCancelled: { flag.isSet })
-                let url = dir.appendingPathComponent("\(baseName).nam")
-                try NamExport.write(result.nam, to: url)
-                let esr = result.result.bestValidationESR.last ?? .nan
-                await MainActor.run {
-                    self.isTraining = false
-                    self.resultURL = url
-                    self.status = String(format: "Done. Validation ESR %.4f %@", esr, CapturePipeline.esrComment(esr))
-                    self.appendLog("Wrote \(url.path)")
-                }
-            } catch {
-                await MainActor.run {
-                    self.isTraining = false
-                    self.errorMessage = error.localizedDescription
-                    self.status = "Training stopped."
-                }
+    /// Plain-language versions of the data checks' errors; nil for a user cancel.
+    nonisolated static func friendlyMessage(for error: Error) -> String? {
+        if case PluginHostError.cancelled = error { return nil }
+        if let e = error as? FriendlyError { return e.message }
+        if let e = error as? DataPrepError {
+            switch e {
+            case .checksFailed:
+                return "The plugin didn't sound the same at the start and end of the capture signal. Turn off anything that changes over time (modulation, delay, reverb, randomness, auto-gain, noise gates) and capture again."
+            case .outputClipped:
+                return "The plugin's output is too loud. Turn its output level down a few dB and capture again."
+            case .latencyNotDetected:
+                return "No sound came out of the plugin, so the capture couldn't be lined up. Check that the plugin isn't bypassed or muted."
+            default:
+                return e.localizedDescription
             }
         }
+        return error.localizedDescription
+    }
+}
+
+struct FriendlyError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+/// Appends timestamped lines to the capture's log file.
+final class FileLog: @unchecked Sendable {
+    private let url: URL
+    private let lock = NSLock()
+    private let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    init(url: URL) {
+        self.url = url
+        FileManager.default.createFile(atPath: url.path, contents: nil)
     }
 
-    func stopTraining() {
-        cancelFlag.set()
-        status = "Stopping after this step; the best model so far will be exported…"
+    func write(_ line: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = try? FileHandle(forWritingTo: url) else { return }
+        h.seekToEndOfFile()
+        h.write(Data("[\(formatter.string(from: Date()))] \(line)\n".utf8))
+        try? h.close()
     }
 }

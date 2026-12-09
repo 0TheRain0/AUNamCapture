@@ -3,47 +3,40 @@ import AppKit
 import AudioToolbox
 import CoreAudioKit
 
-enum OutputChannelMode: String, CaseIterable, Identifiable {
-    case mid = "Mono sum (L+R)/2"
-    case left = "Left"
-    case right = "Right"
-    var id: String { rawValue }
-}
-
-enum AuditionSource: String, CaseIterable, Identifiable {
-    case file = "DI file (loop)"
-    case liveInput = "Audio interface input"
-    var id: String { rawValue }
-}
-
 enum PluginHostError: Error, LocalizedError {
     case noPlugin
     case renderFailed(String)
+    case cancelled
+    case audioDevice(String)
     var errorDescription: String? {
         switch self {
         case .noPlugin: return "Load a plugin first."
-        case .renderFailed(let s): return "Offline render failed: \(s)"
+        case .renderFailed(let s): return "Rendering through the plugin failed: \(s)"
+        case .cancelled: return "Cancelled."
+        case .audioDevice(let s): return s
         }
     }
 }
 
-/// Hosts one Audio Unit effect: discovery, UI, live audition and offline rendering.
+/// Hosts one Audio Unit effect: discovery, its window, live monitoring and offline rendering.
+/// Monitoring and rendering each use their own AVAudioEngine; the plugin moves between them,
+/// so a render never touches the audio hardware.
 final class PluginHost: ObservableObject {
     @Published private(set) var components: [AVAudioUnitComponent] = []
     @Published private(set) var loadedComponent: AVAudioUnitComponent?
-    @Published private(set) var isAuditioning = false
+    @Published private(set) var isMonitoring = false
+    /// Peak level of the monitored input channel, in dBFS (about 20 updates a second).
+    @Published private(set) var inputLevelDB: Double = -120
 
     private(set) var audioUnit: AVAudioUnit?
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
-    private let inputMixer = AVAudioMixerNode()
+    private var liveEngine: AVAudioEngine?
+    private var aggregate: PrivateAggregateDevice?
+    private var configObserver: NSObjectProtocol?
     private var pluginWindow: NSWindow?
     private let renderLock = NSLock()
 
-    init() {
-        engine.attach(player)
-        engine.attach(inputMixer)
-    }
+    /// Called on the main queue if monitoring stops on its own (device unplugged, format change).
+    var onMonitoringInterrupted: ((String) -> Void)?
 
     // MARK: Discovery
 
@@ -64,21 +57,12 @@ final class PluginHost: ObservableObject {
 
     @MainActor
     func load(_ component: AVAudioUnitComponent) async throws {
-        stopAudition()
+        stopMonitoring()
         closePluginWindow()
-        if let old = audioUnit {
-            engine.detach(old)
-            audioUnit = nil
-        }
+        audioUnit = nil
         let au = try await AVAudioUnit.instantiate(with: component.audioComponentDescription, options: [])
-        engine.attach(au)
         audioUnit = au
         loadedComponent = component
-    }
-
-    var latencySamples48k: Int {
-        guard let au = audioUnit else { return 0 }
-        return Int((au.auAudioUnit.latency * 48_000).rounded())
     }
 
     // MARK: Plugin window
@@ -112,45 +96,109 @@ final class PluginHost: ObservableObject {
         pluginWindow = nil
     }
 
-    // MARK: Audition
+    // MARK: Live monitoring
 
-    func startAudition(source: AuditionSource, diFile: URL?) throws {
+    /// Plays one input channel (mono, to both plugin inputs) through the plugin to the output
+    /// device's first two channels.
+    /// - Parameters:
+    ///   - inputChannel: Zero-based channel of `input`.
+    ///   - bufferFrames: Requested I/O buffer size; the device clamps it to what it supports.
+    func startMonitoring(input: AudioDevice, inputChannel: Int, output: AudioDevice, bufferFrames: UInt32 = 128) throws {
         guard let au = audioUnit else { throw PluginHostError.noPlugin }
-        stopAudition()
-        let sr = engine.outputNode.outputFormat(forBus: 0).sampleRate
-        let stereo = AVAudioFormat(standardFormatWithSampleRate: sr > 0 ? sr : 48_000, channels: 2)!
-        engine.connect(au, to: engine.mainMixerNode, format: stereo)
-        switch source {
-        case .file:
-            guard let diFile else { throw PluginHostError.renderFailed("Choose a DI file to loop.") }
-            let file = try AVAudioFile(forReading: diFile)
-            guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
-            else { return }
-            try file.read(into: buf)
-            engine.connect(player, to: inputMixer, format: file.processingFormat)
-            engine.connect(inputMixer, to: au, format: stereo)
-            try engine.start()
-            player.scheduleBuffer(buf, at: nil, options: .loops)
-            player.play()
-        case .liveInput:
-            let inFormat = engine.inputNode.inputFormat(forBus: 0)
-            engine.connect(engine.inputNode, to: inputMixer, format: inFormat)
-            engine.connect(inputMixer, to: au, format: stereo)
-            try engine.start()
+        stopMonitoring()
+
+        // One AVAudioEngine drives input and output through a single I/O unit, so two
+        // different devices need a (private, temporary) aggregate device.
+        let deviceID: AudioDeviceID
+        var outputOffset = 0
+        if input.uid == output.uid {
+            deviceID = input.id
+        } else {
+            guard let agg = PrivateAggregateDevice(input: input, output: output) else {
+                throw PluginHostError.audioDevice("Couldn't combine \(input.name) and \(output.name). Try using the same device for input and output.")
+            }
+            aggregate = agg
+            deviceID = agg.id
+            outputOffset = agg.outputChannelOffset
         }
-        isAuditioning = true
+        AudioDevices.setBufferSize(deviceID, frames: bufferFrames)
+
+        let engine = AVAudioEngine()
+        guard let io = engine.inputNode.audioUnit else { throw PluginHostError.audioDevice("No audio input available.") }
+        var dev = deviceID
+        var err = AudioUnitSetProperty(io, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                       &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
+        guard err == noErr else { throw PluginHostError.audioDevice("Couldn't open \(input.name) (error \(err)).") }
+
+        // Route the chosen device channel to every channel the engine reads, so the signal is
+        // the same whatever the engine's input layout is.
+        let inFormat = engine.inputNode.inputFormat(forBus: 0)
+        guard inFormat.channelCount > 0, inFormat.sampleRate > 0 else {
+            throw PluginHostError.audioDevice("\(input.name) has no usable input.")
+        }
+        var inMap = [Int32](repeating: Int32(inputChannel), count: Int(inFormat.channelCount))
+        err = AudioUnitSetProperty(io, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 1,
+                                   &inMap, UInt32(inMap.count * MemoryLayout<Int32>.size))
+        if err != noErr { throw PluginHostError.audioDevice("Couldn't select input \(inputChannel + 1) (error \(err)).") }
+
+        // Send the plugin's stereo output to the output device's first two channels.
+        if let outIO = engine.outputNode.audioUnit {
+            let outChannels = Int(engine.outputNode.outputFormat(forBus: 0).channelCount)
+            if outChannels > 2, outputOffset > 0 {
+                var outMap = [Int32](repeating: -1, count: outChannels)
+                if outputOffset < outChannels { outMap[outputOffset] = 0 }
+                if outputOffset + 1 < outChannels { outMap[outputOffset + 1] = 1 }
+                _ = AudioUnitSetProperty(outIO, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Input, 0,
+                                         &outMap, UInt32(outMap.count * MemoryLayout<Int32>.size))
+            }
+        }
+
+        let sr = inFormat.sampleRate
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
+        let channelMixer = AVAudioMixerNode()
+        engine.attach(channelMixer)
+        engine.attach(au)
+        engine.connect(engine.inputNode, to: channelMixer, format: inFormat)
+        engine.connect(channelMixer, to: au, format: stereo)
+        engine.connect(au, to: engine.mainMixerNode, format: stereo)
+        engine.mainMixerNode.outputVolume = 1
+
+        channelMixer.installTap(onBus: 0, bufferSize: 1024, format: stereo) { [weak self] buf, _ in
+            guard let ch = buf.floatChannelData?[0] else { return }
+            var peak: Float = 0
+            for i in 0..<Int(buf.frameLength) { peak = max(peak, abs(ch[i])) }
+            let db = 20 * log10(Double(max(peak, 1e-6)))
+            DispatchQueue.main.async { self?.inputLevelDB = db }
+        }
+
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            guard let self, self.isMonitoring else { return }
+            self.stopMonitoring()
+            self.onMonitoringInterrupted?("The audio device changed, so monitoring stopped.")
+        }
+
+        liveEngine = engine
+        do {
+            try engine.start()
+        } catch {
+            stopMonitoring()
+            throw PluginHostError.audioDevice("Couldn't start audio with \(input.name) → \(output.name). Check that both devices run at the same sample rate, or pick other devices.")
+        }
+        isMonitoring = true
     }
 
-    func stopAudition() {
-        player.stop()
-        engine.stop()
-        engine.disconnectNodeInput(inputMixer)
-        engine.disconnectNodeOutput(engine.inputNode)
-        if let au = audioUnit {
-            engine.disconnectNodeInput(au)
-            engine.disconnectNodeOutput(au)
+    func stopMonitoring() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
+        if let engine = liveEngine {
+            engine.stop()
+            if let au = audioUnit, engine.attachedNodes.contains(au) { engine.detach(au) }
         }
-        isAuditioning = false
+        liveEngine = nil
+        aggregate = nil
+        isMonitoring = false
+        inputLevelDB = -120
     }
 
     // MARK: Offline render
@@ -158,11 +206,11 @@ final class PluginHost: ObservableObject {
     /// Renders `input` (mono) through the loaded plugin and returns a mono output aligned to
     /// the input: `preRoll` frames of silence warm the plugin up first, and the plugin's
     /// reported latency is removed. NAM's blip calibration handles any residual delay.
-    func renderOffline(input: [Float], sampleRate: Double, preRoll: Int, channelMode: OutputChannelMode,
-                       progress: @escaping (Double) -> Void) throws -> [Float] {
+    func renderOffline(input: [Float], sampleRate: Double, preRoll: Int,
+                       progress: @escaping (Double) -> Void, isCancelled: () -> Bool = { false }) throws -> [Float] {
         renderLock.lock(); defer { renderLock.unlock() }
         guard let au = audioUnit else { throw PluginHostError.noPlugin }
-        stopAudition()
+        let engine = AVAudioEngine()
 
         let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
         let maxFrames: AVAudioFrameCount = 4096
@@ -174,10 +222,10 @@ final class PluginHost: ObservableObject {
             engine.stop()
             engine.disconnectNodeOutput(source)
             engine.detach(source)
-            engine.disconnectNodeInput(au)
-            engine.disconnectNodeOutput(au)
+            engine.detach(au)
             engine.disableManualRenderingMode()
         }
+        engine.attach(au)
         engine.connect(source, to: au, format: format)
         engine.connect(au, to: engine.mainMixerNode, format: format)
         engine.mainMixerNode.outputVolume = 1
@@ -205,6 +253,7 @@ final class PluginHost: ObservableObject {
         rendered.reserveCapacity(total)
         var stalls = 0
         while rendered.count < total {
+            if isCancelled() { throw PluginHostError.cancelled }
             let n = AVAudioFrameCount(min(Int(maxFrames), total - rendered.count))
             let status = try engine.renderOffline(n, to: out)
             switch status {
@@ -213,13 +262,7 @@ final class PluginHost: ObservableObject {
                 let channels = Int(out.format.channelCount)
                 let l = out.floatChannelData![0]
                 let r = out.floatChannelData![channels > 1 ? 1 : 0]
-                for i in 0..<frames {
-                    switch channelMode {
-                    case .mid: rendered.append(0.5 * (l[i] + r[i]))
-                    case .left: rendered.append(l[i])
-                    case .right: rendered.append(r[i])
-                    }
-                }
+                for i in 0..<frames { rendered.append(0.5 * (l[i] + r[i])) }  // mono sum
                 stalls = 0
             case .insufficientDataFromInputNode, .cannotDoInCurrentContext:
                 stalls += 1
