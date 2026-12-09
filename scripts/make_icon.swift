@@ -1,4 +1,4 @@
-// Draws NAM Capture's app icon (1024x1024 PNG): a dial arc with a waveform that turns from a
+// Draws AU NAM Capture's app icon (1024x1024 PNG): a dial arc with a waveform that turns from a
 // clean sine into a driven, clipped wave. Usage: swift scripts/make_icon.swift out.png
 // Rebuild Support/AppIcon.icns with scripts/make_icon.sh.
 

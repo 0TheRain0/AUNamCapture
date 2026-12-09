@@ -130,7 +130,7 @@ final class PrivateAggregateDevice {
 
     init?(input: AudioDevice, output: AudioDevice) {
         let desc: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "NAM Capture Audition",
+            kAudioAggregateDeviceNameKey: "AU NAM Capture Audition",
             kAudioAggregateDeviceUIDKey: "com.cmsoftwaredesigns.namcapture.audition.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: 1,
             kAudioAggregateDeviceMainSubDeviceKey: input.uid,

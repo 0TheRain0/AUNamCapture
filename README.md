@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="Support/AppIcon-1024.png" width="128" alt="NAM Capture icon">
+  <img src="Support/AppIcon-1024.png" width="128" alt="AU NAM Capture icon">
 </p>
 
-<h1 align="center">NAM Capture</h1>
+<h1 align="center">AU NAM Capture</h1>
 
 <p align="center">
   Capture any Audio Unit plugin as a <a href="https://github.com/sdatkinson/neural-amp-modeler">Neural Amp Modeler</a> (.nam) profile, on your Mac, in one window.
@@ -14,20 +14,20 @@
 
 ---
 
-NAM Capture loads an amp, pedal or preamp plugin, lets you play your guitar through it while you dial in the sound, and then turns that sound into an A2 `.nam` model. It records the plugin with NAM's standard test signal and trains the model on your Mac's GPU. You don't need Python, a reamp box or a cloud notebook.
+AU NAM Capture loads an amp, pedal or preamp plugin, lets you play your guitar through it while you dial in the sound, and then turns that sound into an A2 `.nam` model. It records the plugin with NAM's standard test signal and trains the model on your Mac's GPU. You don't need Python, a reamp box or a cloud notebook.
 
 ## Download
 
-Get **`NAMCapture-1.0-macOS-arm64.zip`** from the [Releases page](../../releases/latest), unzip it, and drag **NAM Capture.app** to your Applications folder. The zip also contains `nam-train`, a command-line trainer (see [below](#command-line-trainer)).
+Get **`AUNamCapture-<version>-macOS-arm64.zip`** from the [Releases page](../../releases/latest), unzip it, and drag **AU NAM Capture.app** to your Applications folder. The zip also contains `nam-train`, a command-line trainer (see [below](#command-line-trainer)).
 
 **Requirements:** macOS 14 Sonoma or later on an Apple Silicon Mac (M1 or newer).
 
 **First launch:** release builds are not notarized by Apple, so macOS will block the first launch. To allow it:
 
 1. Double-click the app. When macOS says it can't verify it, click **Done**.
-2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to NAM Capture.
+2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to AU NAM Capture.
 
-Or, from Terminal: `xattr -dr com.apple.quarantine "/Applications/NAM Capture.app"`.
+Or, from Terminal: `xattr -dr com.apple.quarantine "/Applications/AU NAM Capture.app"`.
 
 The first time you turn on monitoring, macOS asks for microphone access. That's your audio interface input, so click **Allow**.
 
@@ -64,7 +64,7 @@ NAM Captures/
 
 A2 is the model that NAM's current simplified trainers (the GUI and Colab) produce. It is two WaveNets, with 3 and 8 channels, trained together: 23 layers, LeakyReLU, head kernel 16, receptive field 6347 samples. They're exported as one `SlimmableContainer` `.nam` file, so NAM players can choose the lighter or the fuller model.
 
-NAM Capture's training library, **NAMKit**, is a Swift port of the Python trainer's simplified path, running on [MLX Swift](https://github.com/ml-explore/mlx-swift):
+AU NAM Capture's training library, **NAMKit**, is a Swift port of the Python trainer's simplified path, running on [MLX Swift](https://github.com/ml-explore/mlx-swift):
 
 | Step | Python source (neural-amp-modeler) | Swift |
 | --- | --- | --- |
@@ -115,9 +115,9 @@ Keep `nam-train` next to the `mlx.metallib` file and the `.bundle` folders it sh
 You need macOS 14+ on Apple Silicon and Xcode 16 or newer, with the Metal Toolchain installed (`xcodebuild -downloadComponent MetalToolchain`). MLX's Metal shaders are compiled by Xcode's build system, so build with the scripts rather than `swift build`:
 
 ```sh
-scripts/build_app.sh          # -> build/NAM Capture.app and build/bin/nam-train
+scripts/build_app.sh          # -> build/AU NAM Capture.app and build/bin/nam-train
 scripts/test.sh               # runs NAMKit's tests on the GPU
-scripts/package_release.sh    # -> dist/NAMCapture-<version>-macOS-arm64.zip (+ .sha256)
+scripts/package_release.sh    # -> dist/AUNamCapture-<version>-macOS-arm64.zip (+ .sha256)
 ```
 
 `Support/input.wav` is NAM's standard v3 capture signal, which the app bundles and renders through the plugin. It comes from the Neural Amp Modeler project, unmodified. `scripts/make_icon.sh` redraws the app icon from `scripts/make_icon.swift`.
@@ -143,7 +143,7 @@ Support/           Info.plist, app icon, NAM's input.wav
 
 ## Acknowledgements
 
-- [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) by Steven Atkinson: the model, training recipe, data checks and `.nam` format that NAM Capture ports. NAM Capture is an independent project, not affiliated with or endorsed by NAM.
+- [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) by Steven Atkinson: the model, training recipe, data checks and `.nam` format that AU NAM Capture ports. AU NAM Capture is an independent project, not affiliated with or endorsed by NAM.
 - [MLX Swift](https://github.com/ml-explore/mlx-swift) by Apple, for GPU training.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their licenses.

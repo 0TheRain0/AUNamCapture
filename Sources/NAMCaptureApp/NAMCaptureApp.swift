@@ -10,7 +10,7 @@ struct NAMCaptureApp: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("NAM Capture") {
+        WindowGroup("AU NAM Capture") {
             ContentView()
                 .environmentObject(model)
                 .environmentObject(model.host)
@@ -52,7 +52,7 @@ struct ContentView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { host.refreshComponents() }
-        .alert("NAM Capture", isPresented: Binding(get: { model.pluginError != nil }, set: { if !$0 { model.pluginError = nil } })) {
+        .alert("AU NAM Capture", isPresented: Binding(get: { model.pluginError != nil }, set: { if !$0 { model.pluginError = nil } })) {
             Button("OK") { model.pluginError = nil }
         } message: {
             Text(model.pluginError ?? "")

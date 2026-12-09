@@ -166,7 +166,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    static let micDeniedMessage = "NAM Capture isn't allowed to use audio input. Turn it on in System Settings → Privacy & Security → Microphone, then try again."
+    static let micDeniedMessage = "AU NAM Capture isn't allowed to use audio input. Turn it on in System Settings → Privacy & Security → Microphone, then try again."
 
     private func restartMonitoringIfNeeded() {
         guard !suppressRestart, host.isMonitoring else { return }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds NAM Capture.app and nam-train with xcodebuild (needed for MLX's Metal shaders).
+# Builds AU NAM Capture.app and nam-train with xcodebuild (needed for MLX's Metal shaders).
 # Usage: scripts/build_app.sh [Debug|Release]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,7 +13,7 @@ xcodebuild -scheme nam-train -configuration "$CONFIG" -destination 'platform=mac
   -derivedDataPath "$DERIVED" -skipMacroValidation -skipPackagePluginValidation build -quiet
 
 PRODUCTS="$DERIVED/Build/Products/$CONFIG"
-APP="build/NAM Capture.app"
+APP="build/AU NAM Capture.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$PRODUCTS/NAMCapture" "$APP/Contents/MacOS/NAMCapture"

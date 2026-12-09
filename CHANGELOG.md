@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 (2026-12-08)
+
+- Renamed the app to **AU NAM Capture** (and the repository to AUNamCapture). Settings and
+  microphone permission carry over from 1.0.
+- Release files are now named `AUNamCapture-<version>-macOS-arm64.zip` / `.dmg`.
+- Copyright: Collin Meyer.
+
 ## 1.0 (2026-12-08)
 
 First release.
