@@ -1,11 +1,10 @@
-# Builds, tests and packages NAM Capture when a version tag (v*) is pushed, and attaches the
-# zip to a draft GitHub Release. NAM's capture signal is not in the repository: set the
+# Builds, tests and packages NAM Capture and attaches the zip to a draft GitHub Release.
+# Run it by hand from the Actions tab (pick a v* tag). Releases are normally built locally
+# with scripts/package_release.sh; to build on GitHub instead, see the note below. NAM's capture signal is not in the repository: set the
 # repository variable NAM_INPUT_WAV_URL to a direct download URL for input.wav (v3, 48 kHz).
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
