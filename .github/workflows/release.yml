@@ -1,24 +1,17 @@
-# Builds, tests and packages NAM Capture and attaches the zip to a draft GitHub Release.
-# Run it by hand from the Actions tab (pick a v* tag). Releases are normally built locally
-# with scripts/package_release.sh; to build on GitHub instead, see the note below. NAM's capture signal is not in the repository: set the
-# repository variable NAM_INPUT_WAV_URL to a direct download URL for input.wav (v3, 48 kHz).
+# Builds, tests and packages NAM Capture when a version tag (v*) is pushed, and attaches the
+# zip and dmg to a draft GitHub Release (review it, then click Publish).
 name: Release
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  needs-input-wav:
-    if: vars.NAM_INPUT_WAV_URL == ''
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "::notice::Skipped. Set the NAM_INPUT_WAV_URL repository variable (Settings → Secrets and variables → Actions) to build releases here."
-
   release:
-    if: vars.NAM_INPUT_WAV_URL != ''
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -29,12 +22,6 @@ jobs:
           if xcodebuild -help 2>&1 | grep -q downloadComponent; then
             xcodebuild -downloadComponent MetalToolchain
           fi
-
-      - name: Fetch NAM's capture signal
-        env:
-          NAM_INPUT_WAV_URL: ${{ vars.NAM_INPUT_WAV_URL }}
-        run: |
-          curl -fL "$NAM_INPUT_WAV_URL" -o Support/input.wav
 
       - name: Test
         run: scripts/test.sh

@@ -115,16 +115,12 @@ Keep `nam-train` next to the `mlx.metallib` file and the `.bundle` folders it sh
 You need macOS 14+ on Apple Silicon and Xcode 16 or newer, with the Metal Toolchain installed (`xcodebuild -downloadComponent MetalToolchain`). MLX's Metal shaders are compiled by Xcode's build system, so build with the scripts rather than `swift build`:
 
 ```sh
-# NAM's capture signal (input.wav, v3, 48 kHz) is not in this repository.
-# Download it from the NAM docs and place it here so the app can bundle it:
-cp /path/to/input.wav Support/input.wav
-
 scripts/build_app.sh          # -> build/NAM Capture.app and build/bin/nam-train
 scripts/test.sh               # runs NAMKit's tests on the GPU
 scripts/package_release.sh    # -> dist/NAMCapture-<version>-macOS-arm64.zip (+ .sha256)
 ```
 
-`scripts/make_icon.sh` redraws the app icon from `scripts/make_icon.swift`.
+`Support/input.wav` is NAM's standard v3 capture signal, which the app bundles and renders through the plugin. It comes from the Neural Amp Modeler project, unmodified. `scripts/make_icon.sh` redraws the app icon from `scripts/make_icon.swift`.
 
 ### Project layout
 
@@ -135,7 +131,7 @@ Sources/
   nam-train/       command-line trainer
 Tests/NAMKitTests/ tests against Python-trainer fixtures
 scripts/           build, test, packaging, icon and fixture scripts
-Support/           Info.plist, app icon
+Support/           Info.plist, app icon, NAM's input.wav
 ```
 
 ## Limitations
